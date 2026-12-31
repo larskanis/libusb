@@ -193,7 +193,7 @@ module LIBUSB
             when @ctx then self
             else p_ctx.to_i
           end
-          block.call(ctx, lev, str)
+          LIBUSB.guard_callback { block.call(ctx, lev, str) }
         end
       end
 
@@ -323,6 +323,9 @@ module LIBUSB
     # This allows for race free waiting for the completion of a specific transfer.
     # See source of {Transfer#submit_and_wait} for a use case of completion_flag.
     #
+    # If the calling thread is killed (by +Thread#kill+ or at process exit) while a callback is running, then the thread is terminated after the callback has finished.
+    # Callbacks should therefore not block indefinitely.
+    #
     # @param [Integer, nil] timeout  the maximum time (in millseconds) to block waiting for
     #                                events, or 0 for non-blocking mode
     # @param [Context::CompletionFlag, nil] completion_flag  CompletionFlag to check
@@ -335,19 +338,33 @@ module LIBUSB
       if timeout
         timeval = Call::Timeval.new
         timeval.in_ms = timeout
-        res = if Call.respond_to?(:libusb_handle_events_timeout_completed)
+      end
+
+      # libusb holds the event lock while it calls our callbacks.
+      # Killing the thread within a callback would unwind the C stack without releasing the lock, so that libusb_exit aborts the process.
+      # So defer Thread#kill until libusb returned.
+      # A blocking poll() is still interrupted immediately.
+      # Ruby represents kill requests as Integer, so that exceptions per Thread#raise or Timeout are not affected.
+      res = Thread.handle_interrupt(Integer => :never) do
+        call_handle_events(timeval, completion_flag)
+      end
+      LIBUSB.raise_error res, "in libusb_handle_events" if res<0
+    end
+
+    private def call_handle_events(timeval, completion_flag)
+      if timeval
+        if Call.respond_to?(:libusb_handle_events_timeout_completed)
           Call.libusb_handle_events_timeout_completed(@ctx, timeval, completion_flag)
         else
           Call.libusb_handle_events_timeout(@ctx, timeval)
         end
       else
-        res = if Call.respond_to?(:libusb_handle_events_completed)
+        if Call.respond_to?(:libusb_handle_events_completed)
           Call.libusb_handle_events_completed(@ctx, completion_flag )
         else
           Call.libusb_handle_events(@ctx)
         end
       end
-      LIBUSB.raise_error res, "in libusb_handle_events" if res<0
     end
 
     if Call.respond_to?(:libusb_interrupt_event_handler)
@@ -473,7 +490,7 @@ module LIBUSB
       @on_pollfd_added = if block
         proc do |fd, events, _|
           pollfd = Pollfd.new fd, events
-          block.call pollfd
+          LIBUSB.guard_callback { block.call pollfd }
         end
       end
       Call.libusb_set_pollfd_notifiers @ctx, @on_pollfd_added, @on_pollfd_removed, nil
@@ -496,7 +513,7 @@ module LIBUSB
       @on_pollfd_removed = if block
         proc do |fd, _|
           pollfd = Pollfd.new fd
-          block.call pollfd
+          LIBUSB.guard_callback { block.call pollfd }
         end
       end
       Call.libusb_set_pollfd_notifiers @ctx, @on_pollfd_added, @on_pollfd_removed, nil
@@ -549,7 +566,7 @@ module LIBUSB
         raise "internal error: unexpected context" unless @ctx==ctx
         dev = Device.new self, pDevice
 
-        blres = block.call(dev, event)
+        blres = LIBUSB.guard_callback { block.call(dev, event) }
 
         case blres
         when :finish

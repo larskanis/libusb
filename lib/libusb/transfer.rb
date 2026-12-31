@@ -191,7 +191,7 @@ module LIBUSB
       # Save proc to instance variable so that GC doesn't free
       # the proc object before the transfer.
       @callback_proc = proc do |pTrans|
-        proc.call(self)
+        LIBUSB.guard_callback { proc.call(self) }
       end
       @transfer[:callback] = @callback_proc
     end

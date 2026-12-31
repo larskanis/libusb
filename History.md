@@ -1,3 +1,10 @@
+Unreleased
+------------------
+
+Changed:
+* Fix process abort at libusb_exit after a callback was terminated by Thread#kill, process exit or throw. #56
+
+
 0.8.0 / 2026-08-02
 ------------------
 
