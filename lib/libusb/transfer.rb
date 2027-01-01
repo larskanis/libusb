@@ -191,7 +191,7 @@ module LIBUSB
       # Save proc to instance variable so that GC doesn't free
       # the proc object before the transfer.
       @callback_proc = proc do |pTrans|
-        proc.call(self)
+        LIBUSB.guard_callback { proc.call(self) }
       end
       @transfer[:callback] = @callback_proc
     end
@@ -247,21 +247,38 @@ module LIBUSB
       raise ArgumentError, "#{self.class}#dev_handle not set" unless @dev_handle
 
       @completion_flag.completed = false
-      submit! do |tr2|
-        @completion_flag.completed = true
-      end
+      submitted = false
+      begin
+        # Make sure that we aren't interrupted between submission and setting the flag.
+        Thread.handle_interrupt(Object => :never) do
+          submit! do |tr2|
+            @completion_flag.completed = true
+          end
+          submitted = true
+        end
 
+        wait_for_completion
+      ensure
+        # The wait was left by an exception or by Thread#kill.
+        # libusb still uses the transfer and its buffer, so they must not be freed before the transfer is finished.
+        if submitted && !@completion_flag.completed?
+          begin
+            cancel!
+          rescue LIBUSB::Error
+            # The transfer is already about to finish or the device is gone.
+            # The callback is called in both cases.
+          end
+          wait_for_completion
+        end
+      end
+    end
+
+    private def wait_for_completion
       until @completion_flag.completed?
         begin
           @dev_handle.device.context.handle_events nil, @completion_flag
         rescue ERROR_INTERRUPTED
           next
-        rescue Exception
-          cancel!
-          until @completion_flag.completed?
-            @dev_handle.device.context.handle_events nil, @completion_flag
-          end
-          raise
         end
       end
     end

@@ -1,3 +1,11 @@
+Unreleased
+------------------
+
+Changed:
+* Fix process abort at libusb_exit after a callback was terminated by Thread#kill, process exit or throw. #56
+* Cancel the transfer when a thread is killed in Transfer#submit_and_wait, so that it isn't freed while still in use.
+
+
 0.8.0 / 2026-08-02
 ------------------
 

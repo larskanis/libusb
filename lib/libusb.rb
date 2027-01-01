@@ -62,6 +62,29 @@ module LIBUSB
       raise ArgumentError, "wrong number of arguments (given #{is+1}, expected #{exp+1})" if is != exp
     end
 
+    # Run a user supplied block, which is called by libusb.
+    #
+    # libusb holds internal locks while calling callbacks.
+    # They are never released, if the callback is left by +throw+, +break+ or +Thread.exit+, since this unwinds the C stack of libusb.
+    # The context is unusable afterwards and libusb_exit aborts the process.
+    # Exceptions are safe, because they are caught by FFI and re-raised after libusb returned.
+    # So raise an exception on all other non-local exits.
+    #
+    # @private
+    def guard_callback
+      finished = false
+      begin
+        res = yield
+        finished = true
+        res
+      rescue Exception
+        finished = true
+        raise
+      ensure
+        raise LocalJumpError, "libusb callback must not be left by throw, break or Thread.exit" unless finished
+      end
+    end
+
     private def wrap_log_cb(block, mode)
       if block
         cb_proc = proc do |p_ctx, lev, str|
@@ -69,7 +92,7 @@ module LIBUSB
             when FFI::Pointer::NULL then nil
             else p_ctx.to_i
           end
-          block.call(ctx, lev, str)
+          LIBUSB.guard_callback { block.call(ctx, lev, str) }
         end
       end
 
